@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:math';
 import 'package:dostr_core/dostr_core.dart';
 import 'collection.dart';
 import 'local_access.dart';
 import 'models/document_snapshot.dart';
+import 'purplestore.dart';
 import 'relay_access.dart';
 
 class DocumentReference {
@@ -44,42 +46,43 @@ class DocumentReference {
     final mergedData = {...currentData, ...data};
 
     // Set with merged data
-    await set(mergedData);
+    await set(mergedData, private: snapshot.isEncrypted);
   }
 
-  /// Deletes a document
+  /// Deletes a document, on the other devices of the user too
   Future<void> delete() async {
     final store = collection.store;
 
-    // First, get the current document event to find its ID
-    final events = store.query(collection.documentsFilter(id: id, limit: 1));
+    // The relays may have another version than the local one
+    final versions = {
+      ?await collection.localEvent(id),
+      ...await store
+          .query([collection.documentsFilter(id: id, limit: 1)])
+          .take(1)
+          .toList(),
+    };
+    if (versions.isEmpty) return;
 
-    String? eventIdToDelete;
-    await for (final event in events) {
-      eventIdToDelete = event.id;
-      break;
-    }
+    // NIP-09 deletes the versions up to the date of the deletion
+    final createdAt = versions
+        .map((version) => version.createdAt)
+        .fold(await collection.nextCreatedAt(id), max);
+    final deletion = await store.signer.sign(
+      Nip01Event(
+        pubkey: store.signer.publicKey,
+        kind: deletionKind,
+        tags: [
+          for (final version in versions) ['e', version.id],
+          ['a', collection.address(id)],
+          ['k', '${PurpleStore.documentKind}'],
+        ],
+        content: 'delete',
+        createdAt: createdAt,
+      ),
+    );
 
-    if (eventIdToDelete != null) {
-      // Broadcast NIP-09 deletion event
-      final deletion = await store.signer.sign(
-        Nip01Event(
-          pubkey: store.signer.publicKey,
-          kind: 5,
-          tags: [
-            ['e', eventIdToDelete],
-          ],
-          content: 'delete',
-        ),
-      );
-      store.publish(deletion);
-
-      // Refuse the document if a relay still sends it
-      await store.eventStore.add(deletion);
-    }
-
-    // The local version may not be the one the relays have
-    await store.eventStore.remove([collection.documentsFilter(id: id)]);
+    store.publish(deletion);
+    await store.eventStore.add(deletion);
   }
 
   /// Gets a document snapshot
@@ -87,17 +90,19 @@ class DocumentReference {
     final local = await collection.localDocument(id);
     if (local != null) return local;
 
-    // Try to fetch from Nostr if not in local store
-    final events = collection.store.query(
-      collection.documentsFilter(id: id, limit: 1),
-    );
+    // Every relay is asked, since one may have missed the deletion
+    final events = collection.store.query(_filters);
     await for (final event in events) {
       await collection.save(event);
-      break;
     }
 
     return _getLocal();
   }
+
+  List<Filter> get _filters => [
+    collection.documentsFilter(id: id),
+    collection.deletionsFilter(id: id),
+  ];
 
   Future<DocumentSnapshot> _getLocal() async =>
       await collection.localDocument(id) ??
@@ -120,9 +125,7 @@ class DocumentReference {
     });
 
     // Subscribe to Nostr events for this specific document
-    final events = collection.store.subscribe(
-      collection.documentsFilter(id: id),
-    );
+    final events = collection.store.subscribe(_filters);
 
     // one at a time, so that the last snapshot is the newest one
     final subscription = events

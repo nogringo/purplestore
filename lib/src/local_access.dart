@@ -5,6 +5,8 @@ import 'collection.dart';
 import 'models/document_snapshot.dart';
 import 'purplestore.dart';
 
+const deletionKind = 5;
+
 extension LocalAccess on CollectionReference {
   /// Matches the document [id], or the documents of every collection, since
   /// relays only index single-letter tags: see [contains]
@@ -15,14 +17,35 @@ extension LocalAccess on CollectionReference {
     limit: limit,
   );
 
-  bool contains(Nip01Event event) =>
-      event.getFirstTag('collection') == path &&
-      (event.dTag?.startsWith('$path/') ?? false);
+  /// Matches the deletions of the document [id], or of the documents of every
+  /// collection: see [contains]
+  Filter deletionsFilter({String? id}) => Filter(
+    kinds: [deletionKind],
+    authors: [store.signer.publicKey],
+    tags: id == null
+        ? {
+            'k': ['${PurpleStore.documentKind}'],
+          }
+        : {
+            'a': [address(id)],
+          },
+  );
 
-  /// Stores an event a relay sent, unless a newer version is stored
+  /// The NIP-01 address of the document [id]
+  String address(String id) =>
+      '${PurpleStore.documentKind}:${store.signer.publicKey}:$path/$id';
+
+  /// Whether [event] is a document of this collection, or deletes one
+  bool contains(Nip01Event event) => event.kind == deletionKind
+      ? event.getTags('a').any((target) => target.startsWith(address('')))
+      : event.getFirstTag('collection') == path &&
+            (event.dTag?.startsWith('$path/') ?? false);
+
+  /// Stores a document or a deletion a relay sent, by the NIP-01 and NIP-09
+  /// rules
   Future<void> save(Nip01Event event) async {
     // throws before an unreadable version replaces a readable one
-    if (!_isDeleted(event)) await _dataOf(event);
+    if (event.kind != deletionKind && !_isDeleted(event)) await _dataOf(event);
     await store.eventStore.add(event);
   }
 
@@ -32,19 +55,23 @@ extension LocalAccess on CollectionReference {
   ];
 
   Future<DocumentSnapshot?> localDocument(String id) async {
-    final event = await _localEvent(id);
+    final event = await localEvent(id);
     return event == null || _isDeleted(event) ? null : _snapshotOf(event);
   }
 
-  /// The current time, or later if the stored version is as recent: of two
-  /// versions with the same `created_at`, NIP-01 keeps the lower id
+  /// The current time, or later if the stored version or deletion is as recent:
+  /// of two versions with the same `created_at`, NIP-01 keeps the lower id, and
+  /// a deletion covers the versions of its own second
   Future<int> nextCreatedAt(String id) async {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final current = await _localEvent(id);
-    return current == null ? now : max(now, current.createdAt + 1);
+    final stored = await store.eventStore.query([
+      documentsFilter(id: id),
+      deletionsFilter(id: id),
+    ]);
+    return stored.isEmpty ? now : max(now, stored.first.createdAt + 1);
   }
 
-  Future<Nip01Event?> _localEvent(String id) async =>
+  Future<Nip01Event?> localEvent(String id) async =>
       (await store.eventStore.query([documentsFilter(id: id)])).firstOrNull;
 
   Future<DocumentSnapshot> _snapshotOf(Nip01Event event) async {

@@ -59,6 +59,26 @@ Collections are logical groupings of documents. A collection path is a string id
 - Root collection: `users`
 - Subcollection: `users/user123/posts`
 
+### Deletion
+
+A document is deleted with a [NIP-09](https://github.com/nostr-protocol/nips/blob/master/09.md) deletion request that names its address:
+
+```json
+{
+  "kind": 5,
+  "tags": [
+    ["e", "<id of the document event>"],
+    ["a", "33102:<pubkey>:<collection>/<documentId>"],
+    ["k", "33102"]
+  ],
+  "content": "",
+}
+```
+
+The `a` and `k` tags are REQUIRED: the other clients of the user find the deletions of a document with the `#a` filter, and those of every collection with `#k`. Clients that store documents MUST read these requests and remove the versions up to their `created_at`.
+
+A document written again after its deletion MUST have a later `created_at` than the deletion request.
+
 ## Privacy Considerations
 
 - Documents are public by default on Nostr

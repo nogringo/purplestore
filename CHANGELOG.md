@@ -13,7 +13,10 @@
 - Fix an older version from a relay replacing a newer local one
 - Fix `CollectionReference.get` giving the local version of a document when a relay just sent a newer one
 - Fix the relays keeping the first of two writes made in the same second
+- Fix deletions, which the other devices of the user never saw: `delete` names the address of the document, and collections and listeners apply the deletions the relays have
 - A deleted document no longer comes back when a relay still sends it
+- `DocumentReference.get` asks every relay for a document that is not stored locally, instead of keeping the first answer
+- Fix `update` making a public document private
 - A collection gives its documents from the last written to the first
 
 ## 1.0.2

@@ -33,15 +33,21 @@ class CollectionReference {
 
   /// Gets all documents in the collection, the last written first
   Future<QuerySnapshot> get({int? limit}) async {
-    final events = store
-        .query(documentsFilter())
+    // apart, so that the limit does not count the deletions
+    final deletions = store.query([deletionsFilter()]).where(contains);
+    final documents = store
+        .query([documentsFilter()])
         .where(contains)
         .take(limit ?? 100);
+    await Future.wait([_saveAll(deletions), _saveAll(documents)]);
+
+    return _getLocal();
+  }
+
+  Future<void> _saveAll(Stream<Nip01Event> events) async {
     await for (final event in events) {
       await save(event);
     }
-
-    return _getLocal();
   }
 
   Future<QuerySnapshot> _getLocal() async =>
@@ -102,7 +108,9 @@ class CollectionReference {
     });
 
     // Subscribe to Nostr events for this collection
-    final events = store.subscribe(documentsFilter()).where(contains);
+    final events = store
+        .subscribe([documentsFilter(), deletionsFilter()])
+        .where(contains);
 
     // one at a time, so that the last snapshot is the newest one
     final subscription = events

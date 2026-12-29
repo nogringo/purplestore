@@ -152,12 +152,14 @@ void main() {
       collection.onSnapshot().listen((_) {}),
       collection.doc('apple').onSnapshot().listen((_) {}),
     ];
-    await waitFor(() => relay.received('REQ').length == 7);
+    await waitFor(() => relay.received('REQ').length == 9);
 
     const fields = {'ids', 'authors', 'kinds', 'since', 'until', 'limit'};
     for (final req in relay.received('REQ')) {
-      for (final key in (req[2] as Map).keys) {
-        expect(key, anyOf(isIn(fields), matches(r'^#[a-zA-Z]$')));
+      for (final filter in req.skip(2).cast<Map>()) {
+        for (final key in filter.keys) {
+          expect(key, anyOf(isIn(fields), matches(r'^#[a-zA-Z]$')));
+        }
       }
     }
     for (final listener in listeners) {
@@ -174,6 +176,25 @@ void main() {
     expect((await doc.get()).data(), {'color': 'red', 'size': 2});
   });
 
+  test('update keeps a document public or private', () async {
+    final store = await openStore();
+    for (final private in [true, false]) {
+      final doc = store.collection('fruits').doc('$private');
+      await doc.set({'color': 'red'}, private: private);
+      await doc.update({'size': 2});
+
+      final snapshot = await doc.get();
+      expect(snapshot.isEncrypted, private);
+      expect(snapshot.data(), {'color': 'red', 'size': 2});
+    }
+    await waitFor(() => relay.received('EVENT').length == 4);
+    await waitFor(
+      () => relay.events.any(
+        (event) => event.content == '{"color":"red","size":2}',
+      ),
+    );
+  });
+
   test('delete requests the deletion of the event', () async {
     final store = await openStore();
     final doc = store.collection('fruits').doc('apple');
@@ -184,7 +205,12 @@ void main() {
     await doc.delete();
     await waitFor(() => relay.events.single.kind == 5);
 
-    expect(relay.events.single.getTags('e'), [published.id]);
+    final deletion = relay.events.single;
+    expect(deletion.getTags('e'), [published.id]);
+    expect(deletion.getTags('a'), [
+      '${PurpleStore.documentKind}:${signer.publicKey}:fruits/apple',
+    ]);
+    expect(deletion.getTags('k'), ['${PurpleStore.documentKind}']);
     expect((await doc.get()).exists, isFalse);
   });
 
@@ -251,8 +277,9 @@ void main() {
     await waitFor(() => snapshots.length == 31);
     expect(snapshots.last.size, 30);
 
-    // the initial query and the subscription
-    expect(relay.received('REQ'), hasLength(2));
+    // the initial queries, of the documents and the deletions, and the
+    // subscription
+    expect(relay.received('REQ'), hasLength(3));
     await listener.cancel();
   });
 
@@ -392,6 +419,115 @@ void main() {
       );
     },
   );
+
+  test('a deletion reaches a device that was offline', () async {
+    final phone = await openStore();
+    final events = MemoryEventStore();
+    final laptop = await openStore(events: events);
+    for (final id in ['apple', 'banana']) {
+      await phone.collection('fruits').doc(id).set({'name': id});
+    }
+    await waitFor(() => relay.events.length == 2);
+    expect((await laptop.collection('fruits').get()).size, 2);
+
+    await phone.collection('fruits').doc('apple').delete();
+    await waitFor(() => relay.events.any((event) => event.kind == 5));
+
+    final reopened = (await openStore(events: events)).collection('fruits');
+    expect(dataById(await reopened.get()), {
+      'banana': {'name': 'banana'},
+    });
+    expect((await reopened.doc('apple').get()).exists, isFalse);
+  });
+
+  test('the listeners follow a deletion made on another device', () async {
+    final phone = await openStore();
+    final laptop = await openStore();
+    await phone.collection('fruits').doc('apple').set({'color': 'red'});
+    await waitFor(() => relay.events.isNotEmpty);
+
+    final fruits = <QuerySnapshot>[];
+    final apples = <DocumentSnapshot>[];
+    final collection = laptop.collection('fruits');
+    final listeners = [
+      collection.onSnapshot().listen(fruits.add),
+      collection.doc('apple').onSnapshot().listen(apples.add),
+    ];
+    await waitFor(() => fruits.length == 2 && apples.length == 2);
+    expect(fruits.last.size, 1);
+    expect(apples.last.exists, isTrue);
+
+    await phone.collection('fruits').doc('apple').delete();
+    await waitFor(() => fruits.last.isEmpty && !apples.last.exists);
+    for (final listener in listeners) {
+      await listener.cancel();
+    }
+  });
+
+  test('a listener ignores the deletions of other collections', () async {
+    final store = await openStore();
+    final words = store.collection('words').doc('hello');
+    await words.set({'word': 'world'});
+    final snapshots = <QuerySnapshot>[];
+    final listener = store
+        .collection('fruits')
+        .onSnapshot()
+        .listen(snapshots.add);
+    await waitFor(() => snapshots.isNotEmpty);
+
+    await words.delete();
+    await waitFor(() => relay.events.any((event) => event.kind == 5));
+    await Future.delayed(const Duration(milliseconds: 100));
+    expect(snapshots, hasLength(1));
+    await listener.cancel();
+  });
+
+  test('a document can be written again right after its deletion', () async {
+    final phone = await openStore();
+    final laptop = await openStore();
+    final doc = phone.collection('fruits').doc('apple');
+    for (var i = 0; i < 3; i++) {
+      await doc.set({'color': 'red'}, private: false);
+      await doc.delete();
+      expect((await phone.collection('fruits').get()).isEmpty, isTrue);
+    }
+    await doc.set({'color': 'red'}, private: false);
+    expect((await doc.get()).exists, isTrue);
+    await waitFor(
+      () => relay.events.any((event) => event.kind == PurpleStore.documentKind),
+    );
+
+    expect(dataById(await laptop.collection('fruits').get()), {
+      'apple': {'color': 'red'},
+    });
+  });
+
+  test('a document is gone even if a relay missed its deletion', () async {
+    final other = MockRelay();
+    await other.start();
+    addTearDown(() => other.stop());
+    final both = {relay.url, other.url};
+    final phone = await openStore(relays: both);
+    await phone.collection('fruits').doc('apple').set({'color': 'red'});
+    await waitFor(() => relay.events.isNotEmpty && other.events.isNotEmpty);
+    final shared = await openStore(events: phone.eventStore);
+    await shared.collection('fruits').doc('apple').delete();
+    await waitFor(() => relay.events.single.kind == 5);
+    expect(other.events.single.kind, PurpleStore.documentKind);
+
+    final laptop = (await openStore(relays: both)).collection('fruits');
+    expect((await laptop.doc('apple').get()).exists, isFalse);
+    expect((await laptop.get()).isEmpty, isTrue);
+  });
+
+  test('deletes a document no relay has', () async {
+    await relay.stop();
+    final store = await openStore();
+    final doc = store.collection('fruits').doc('apple');
+    await doc.set({'color': 'red'});
+    await doc.delete();
+    expect((await doc.get()).exists, isFalse);
+  });
 
   test('two accounts can share an event store', () async {
     final events = MemoryEventStore();

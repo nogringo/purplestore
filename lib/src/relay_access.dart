@@ -3,10 +3,16 @@ import 'package:dostr_core/dostr_core.dart';
 import 'package:dostr_url_set/dostr_url_set.dart';
 import 'purplestore.dart';
 
+/// How long a query waits for the relays when the device has a version to fall
+/// back on
+const fallbackTimeout = Duration(seconds: 3);
+
 extension RelayAccess on PurpleStore {
   /// The stored events that match one of [filters], each one once
-  Stream<Nip01Event> query(List<Filter> filters) =>
-      _once(_received(filters, closeOnEose: true));
+  ///
+  /// [timeout], 10 seconds by default, does not count the authentication
+  Stream<Nip01Event> query(List<Filter> filters, {Duration? timeout}) =>
+      _once(_received(filters, closeOnEose: true, timeout: timeout));
 
   /// The stored events that match one of [filters], then the new ones, those
   /// of this device included, until the listener cancels
@@ -40,11 +46,13 @@ extension RelayAccess on PurpleStore {
   Stream<Nip01Event> _received(
     List<Filter> filters, {
     required bool closeOnEose,
+    Duration? timeout,
   }) {
     final req = relayReqs.req(
       relays: {for (final relay in relays) relay: filters},
       closeOnEose: closeOnEose,
       auth: AuthPolicy.allow(signer),
+      timeout: timeout,
     );
     return req.events.map((received) => received.event);
   }

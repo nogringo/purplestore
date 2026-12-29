@@ -69,8 +69,14 @@ class DocumentReference {
 
   /// Gets a document snapshot, from the local store if no relay is reachable
   Future<DocumentSnapshot> get() async {
+    final store = collection.store;
+    final stored = await store.eventStore.query(_filters);
+
     // Every relay is asked, since one may have missed the deletion
-    final events = collection.store.query(_filters);
+    final events = store.query(
+      _filters,
+      timeout: stored.isEmpty ? null : fallbackTimeout,
+    );
     await for (final event in events) {
       await collection.save(event);
     }

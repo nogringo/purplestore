@@ -195,6 +195,46 @@ void main() {
     );
   });
 
+  test('a stored document follows the changes of another device', () async {
+    final phone = (await openStore()).collection('fruits').doc('apple');
+    final laptop = (await openStore()).collection('fruits').doc('apple');
+    await phone.set({'color': 'red'});
+    await waitFor(() => relay.received('EVENT').length == 1);
+    expect((await laptop.get()).data(), {'color': 'red'});
+
+    await phone.set({'color': 'green'});
+    await waitFor(() => relay.received('EVENT').length == 2);
+    expect((await laptop.get()).data(), {'color': 'green'});
+
+    await phone.delete();
+    await waitFor(() => relay.events.any((event) => event.kind == 5));
+    expect((await laptop.get()).exists, isFalse);
+  });
+
+  test('update keeps the fields another device wrote', () async {
+    final phone = (await openStore()).collection('fruits').doc('apple');
+    final laptop = (await openStore()).collection('fruits').doc('apple');
+    await phone.set({'color': 'red'});
+    await waitFor(() => relay.received('EVENT').length == 1);
+    await laptop.get();
+    await phone.update({'color': 'green'});
+    await waitFor(() => relay.received('EVENT').length == 2);
+
+    await laptop.update({'size': 2});
+    expect((await laptop.get()).data(), {'color': 'green', 'size': 2});
+  });
+
+  test('a document listener starts with the local version at once', () async {
+    relay.answerRequests = false;
+    final doc = (await openStore()).collection('fruits').doc('apple');
+    await doc.set({'color': 'red'});
+
+    final snapshot = await doc.onSnapshot().first.timeout(
+      const Duration(seconds: 2),
+    );
+    expect(snapshot.data(), {'color': 'red'});
+  });
+
   test('delete requests the deletion of the event', () async {
     final store = await openStore();
     final doc = store.collection('fruits').doc('apple');
@@ -304,6 +344,10 @@ void main() {
     expect(dataById(await store.collection('fruits').get()), {
       'apple': {'color': 'red'},
     });
+    final doc = store.collection('fruits').doc('apple');
+    expect((await doc.get()).data(), {'color': 'red'});
+    await doc.update({'size': 2});
+    expect((await doc.get()).data(), {'color': 'red', 'size': 2});
   });
 
   /// The event of a public document, as the account wrote it at [createdAt]

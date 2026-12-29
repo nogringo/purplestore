@@ -85,11 +85,8 @@ class DocumentReference {
     await store.eventStore.add(deletion);
   }
 
-  /// Gets a document snapshot
+  /// Gets a document snapshot, from the local store if no relay is reachable
   Future<DocumentSnapshot> get() async {
-    final local = await collection.localDocument(id);
-    if (local != null) return local;
-
     // Every relay is asked, since one may have missed the deletion
     final events = collection.store.query(_filters);
     await for (final event in events) {
@@ -115,13 +112,14 @@ class DocumentReference {
         exists: false,
       );
 
-  /// Listen to real-time updates for this document
+  /// Listen to real-time updates for this document, from the local version if
+  /// there is one
   Stream<DocumentSnapshot> onSnapshot() {
     final controller = StreamController<DocumentSnapshot>.broadcast();
 
-    // Get initial data
-    get().then((snapshot) {
-      controller.add(snapshot);
+    // Get initial data, without waiting for the relays if it is stored
+    collection.localDocument(id).then((local) async {
+      controller.add(local ?? await get());
     });
 
     // Subscribe to Nostr events for this specific document

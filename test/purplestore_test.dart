@@ -175,7 +175,7 @@ void main() {
       collection.onSnapshot().listen((_) {}),
       collection.doc('apple').onSnapshot().listen((_) {}),
     ];
-    await waitFor(() => relay.received('REQ').length == 9);
+    await waitFor(() => relay.received('REQ').length == 8);
 
     const fields = {'ids', 'authors', 'kinds', 'since', 'until', 'limit'};
     for (final req in relay.received('REQ')) {
@@ -463,6 +463,36 @@ void main() {
     ]);
     expect(deletion.getTags('k'), ['${PurpleStore.documentKind}']);
     expect((await doc.get()).exists, isFalse);
+  });
+
+  test('delete does not wait for a relay that went down', () async {
+    final store = await openStore();
+    final doc = store.collection('fruits').doc('apple');
+    await doc.set({'color': 'red'});
+    await allSent(store);
+
+    await relay.stop();
+    await doc.delete().timeout(const Duration(seconds: 2));
+    expect(
+      await store.eventStore.query([
+        Filter(kinds: [33102]),
+      ]),
+      isEmpty,
+    );
+  });
+
+  test('deletes a document the device does not have, even offline', () async {
+    final phone = await openStore();
+    await phone.collection('fruits').doc('apple').set({'color': 'red'});
+    await allSent(phone);
+
+    await relay.stop();
+    final laptop = await openStore();
+    await laptop.collection('fruits').doc('apple').delete();
+    await relay.start();
+    await allSent(laptop);
+    expect(relay.events.single.kind, 5);
+    expect((await phone.collection('fruits').get()).isEmpty, isTrue);
   });
 
   test('a document listener follows another device until cancelled', () async {

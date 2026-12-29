@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math';
 import 'package:dostr_core/dostr_core.dart';
 import 'collection.dart';
 import 'local_access.dart';
@@ -45,35 +44,23 @@ class DocumentReference {
     await set(mergedData, private: snapshot.isEncrypted);
   }
 
-  /// Deletes a document, on the other devices of the user too
+  /// Deletes a document, on the other devices of the user too, without waiting
+  /// for the relays
   Future<void> delete() async {
     final store = collection.store;
-
-    // The relays may have another version than the local one
-    final versions = {
-      ?await collection.localEvent(id),
-      ...await store
-          .query([collection.documentsFilter(id: id, limit: 1)])
-          .take(1)
-          .toList(),
-    };
-    if (versions.isEmpty) return;
-
-    // NIP-09 deletes the versions up to the date of the deletion
-    final createdAt = versions
-        .map((version) => version.createdAt)
-        .fold(await collection.nextCreatedAt(id), max);
+    final local = await collection.localEvent(id);
     final deletion = await store.signer.sign(
       Nip01Event(
         pubkey: store.signer.publicKey,
         kind: deletionKind,
         tags: [
-          for (final version in versions) ['e', version.id],
+          if (local != null) ['e', local.id],
+          // the versions up to created_at, those not on this device included
           ['a', collection.address(id)],
           ['k', '${PurpleStore.documentKind}'],
         ],
         content: 'delete',
-        createdAt: createdAt,
+        createdAt: await collection.nextCreatedAt(id),
       ),
     );
 

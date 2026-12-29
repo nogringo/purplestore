@@ -18,6 +18,7 @@
 - Fix `CollectionReference.get` giving the local version of a document when a relay just sent a newer one
 - Fix the relays keeping the first of two writes made in the same second
 - Fix deletions, which the other devices of the user never saw: `delete` names the address of the document, and collections and listeners apply the deletions the relays have
+- `delete` no longer waits for the relays, which took 10 seconds when the connection had dropped, and also deletes a document the device does not have while offline
 - A deleted document no longer comes back when a relay still sends it
 - Fix `DocumentReference.get` and `update` missing what another device changed: they ask every relay each time, and use the local version when none is reachable
 - Fix `update` making a public document private

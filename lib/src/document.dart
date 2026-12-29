@@ -1,10 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
-import 'package:ndk/ndk.dart' as ndk;
+import 'package:dostr_core/dostr_core.dart' as nostr;
 import 'package:sembast/sembast.dart';
 import 'collection.dart';
 import 'models/document_snapshot.dart';
 import 'purplestore.dart';
+import 'relay_access.dart';
 
 class DocumentReference {
   final String id;
@@ -17,14 +18,16 @@ class DocumentReference {
   /// Creates or overwrites a document
   Future<void> set(Map<String, dynamic> data, {bool private = true}) async {
     // Create Nostr event
-    final event = await collection.createDocumentEvent(
-      docId: id,
-      data: data,
-      private: private,
+    final event = await collection.store.signer.sign(
+      await collection.createDocumentEvent(
+        docId: id,
+        data: data,
+        private: private,
+      ),
     );
 
     // Broadcast to Nostr network
-    collection.store.ndk.broadcast.broadcast(nostrEvent: event);
+    collection.store.publish(event);
 
     // Store the event locally
     await collection.storeEventLocal(
@@ -53,26 +56,34 @@ class DocumentReference {
   /// Deletes a document
   Future<void> delete() async {
     // First, get the current document event to find its ID
-    final response = collection.store.ndk.requests.query(
-      filters: [
-        ndk.Filter(
-          kinds: [PurpleStore.documentKind],
-          dTags: ['${collection.path}/$id'],
-          limit: 1,
-        ),
-      ],
+    final events = collection.store.query(
+      nostr.Filter(
+        kinds: [PurpleStore.documentKind],
+        dTags: ['${collection.path}/$id'],
+        limit: 1,
+      ),
     );
 
     String? eventIdToDelete;
-    await for (final event in response.stream) {
+    await for (final event in events) {
       eventIdToDelete = event.id;
       break;
     }
 
     if (eventIdToDelete != null) {
       // Broadcast NIP-09 deletion event
-      collection.store.ndk.broadcast.broadcastDeletion(
-        eventId: eventIdToDelete,
+      final signer = collection.store.signer;
+      collection.store.publish(
+        await signer.sign(
+          nostr.Nip01Event(
+            pubkey: signer.publicKey,
+            kind: 5,
+            tags: [
+              ['e', eventIdToDelete],
+            ],
+            content: 'delete',
+          ),
+        ),
       );
     }
 
@@ -111,17 +122,15 @@ class DocumentReference {
     }
 
     // Try to fetch from Nostr if not in local store
-    final response = collection.store.ndk.requests.query(
-      filters: [
-        ndk.Filter(
-          kinds: [PurpleStore.documentKind],
-          dTags: ['${collection.path}/$id'],
-          limit: 1,
-        ),
-      ],
+    final events = collection.store.query(
+      nostr.Filter(
+        kinds: [PurpleStore.documentKind],
+        dTags: ['${collection.path}/$id'],
+        limit: 1,
+      ),
     );
 
-    await for (final event in response.stream) {
+    await for (final event in events) {
       if (event.tags.any((tag) => tag[0] == 'deleted' && tag[1] == 'true')) {
         // Document was deleted
         break;
@@ -179,86 +188,80 @@ class DocumentReference {
       controller.add(snapshot);
     });
 
-    // Generate a unique subscription ID
-    final subId =
-        'doc_${collection.path}_${id}_${DateTime.now().millisecondsSinceEpoch}';
-
     // Subscribe to Nostr events for this specific document
-    final subscription = collection.store.ndk.requests.subscription(
-      filters: [
-        ndk.Filter(
-          kinds: [PurpleStore.documentKind],
-          dTags: ['${collection.path}/$id'],
-        ),
-      ],
-      id: subId,
+    final events = collection.store.subscribe(
+      nostr.Filter(
+        kinds: [PurpleStore.documentKind],
+        dTags: ['${collection.path}/$id'],
+      ),
     );
 
-    subscription.stream.listen((event) async {
-      // Check if it's a deletion
-      final isDeleted = event.tags.any(
-        (tag) => tag.isNotEmpty && tag[0] == 'deleted' && tag[1] == 'true',
-      );
+    // one at a time, so that the last snapshot is the newest one
+    final subscription = events
+        .asyncMap((event) async {
+          // Check if it's a deletion
+          final isDeleted = event.tags.any(
+            (tag) => tag.isNotEmpty && tag[0] == 'deleted' && tag[1] == 'true',
+          );
 
-      if (isDeleted) {
-        // Remove from local store and emit non-existent snapshot
-        final globalStore = stringMapStoreFactory.store('documents');
-        final key = '${collection.path}/$id';
-        await globalStore.record(key).delete(collection.store.db);
+          if (isDeleted) {
+            // Remove from local store and emit non-existent snapshot
+            final globalStore = stringMapStoreFactory.store('documents');
+            final key = '${collection.path}/$id';
+            await globalStore.record(key).delete(collection.store.db);
 
-        controller.add(
-          DocumentSnapshot(
-            id: id,
-            data: null,
-            createdAt: DateTime.now(),
-            updatedAt: DateTime.now(),
-            collection: collection.path,
-            exists: false,
-          ),
-        );
-      } else {
-        // Check if document is encrypted
-        final isEncrypted = event.tags.any((tag) => tag[0] == 'nip44');
+            controller.add(
+              DocumentSnapshot(
+                id: id,
+                data: null,
+                createdAt: DateTime.now(),
+                updatedAt: DateTime.now(),
+                collection: collection.path,
+                exists: false,
+              ),
+            );
+          } else {
+            // Check if document is encrypted
+            final isEncrypted = event.tags.any((tag) => tag[0] == 'nip44');
 
-        // Decrypt if necessary
-        String content;
-        if (isEncrypted) {
-          content = await collection.decryptContent(event.content);
-        } else {
-          content = event.content;
-        }
+            // Decrypt if necessary
+            String content;
+            if (isEncrypted) {
+              content = await collection.decryptContent(event.content);
+            } else {
+              content = event.content;
+            }
 
-        // Parse and store
-        final data = jsonDecode(content) as Map<String, dynamic>;
-        await collection.storeEventLocal(
-          docId: id,
-          event: event,
-          documentData: data,
-        );
+            // Parse and store
+            final data = jsonDecode(content) as Map<String, dynamic>;
+            await collection.storeEventLocal(
+              docId: id,
+              event: event,
+              documentData: data,
+            );
 
-        // Emit updated snapshot
-        controller.add(
-          DocumentSnapshot(
-            id: id,
-            data: data,
-            createdAt: DateTime.fromMillisecondsSinceEpoch(
-              event.createdAt * 1000,
-            ),
-            updatedAt: DateTime.fromMillisecondsSinceEpoch(
-              event.createdAt * 1000,
-            ),
-            collection: collection.path,
-            exists: true,
-            isEncrypted: isEncrypted,
-          ),
-        );
-      }
-    });
+            // Emit updated snapshot
+            controller.add(
+              DocumentSnapshot(
+                id: id,
+                data: data,
+                createdAt: DateTime.fromMillisecondsSinceEpoch(
+                  event.createdAt * 1000,
+                ),
+                updatedAt: DateTime.fromMillisecondsSinceEpoch(
+                  event.createdAt * 1000,
+                ),
+                collection: collection.path,
+                exists: true,
+                isEncrypted: isEncrypted,
+              ),
+            );
+          }
+        })
+        .listen(null);
 
     // Clean up on cancel
-    controller.onCancel = () {
-      collection.store.ndk.requests.closeSubscription(subId);
-    };
+    controller.onCancel = subscription.cancel;
 
     return controller.stream;
   }

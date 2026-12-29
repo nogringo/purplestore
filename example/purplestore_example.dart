@@ -1,32 +1,32 @@
 import 'dart:io';
 
-import 'package:ndk/ndk.dart';
-import 'package:ndk/shared/nips/nip01/bip340.dart';
+import 'package:dostr_bip340/dostr_bip340.dart';
+import 'package:dostr_core/dostr_core.dart';
 import 'package:path/path.dart';
 import 'package:purplestore/purplestore.dart';
 import 'package:sembast/sembast_io.dart';
 
 void main() async {
-  final ndk = Ndk(
-    NdkConfig(
-      eventVerifier: Bip340EventVerifier(),
-      cache: MemCacheManager(),
-      bootstrapRelays: ["ws://localhost:7777"],
-    ),
+  final relayManager = RelayManager(
+    nostrTransportFactory: webSocketTransportFactory(),
   );
 
-  final keyPair = Bip340.generatePrivateKey();
-  ndk.accounts.loginPrivateKey(
-    pubkey: keyPair.publicKey,
-    privkey: keyPair.privateKey!,
-  );
+  final keyPair = Bip340.generateKeyPair();
 
-  final dir = Directory("/home/gringo/Desktop/tests/purplestore_test");
-  await dir.create(recursive: true);
+  final dir = await Directory.systemTemp.createTemp("purplestore_example");
   final dbPath = join(dir.path, 'my_database.db');
   final db = await databaseFactoryIo.openDatabase(dbPath);
 
-  final purpleStore = PurpleStore(ndk: ndk, db: db);
+  final purpleStore = PurpleStore(
+    relayReqs: RelayReqs(
+      relayManager: relayManager,
+      eventVerifier: Bip340EventVerifier(),
+    ),
+    relayPublishes: RelayPublishes(relayManager: relayManager),
+    signer: Bip340Signer(keyPair.privateKey),
+    relays: {RelayUrl.parse("ws://localhost:7777")},
+    db: db,
+  );
 
   final collectionRef = purpleStore.collection("words");
 
@@ -58,7 +58,7 @@ void main() async {
   // Clean up resources properly
   await subscription.cancel();
   await db.close();
-  ndk.destroy();
+  await relayManager.dispose();
 
   print('Example completed and all resources cleaned up');
 }

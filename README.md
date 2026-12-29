@@ -2,17 +2,37 @@ A decentralized database that stores and syncs data on the Nostr protocol with r
 
 ## Getting started
 
+PurpleStore talks to relays with [Dostr](https://github.com/nogringo/dostr).
+
 ```bash
-dart pub add purplestore
-flutter pub add purplestore
+dart pub add purplestore dostr_core dostr_bip340 sembast
+flutter pub add purplestore dostr_core dostr_bip340 sembast
 ```
 
 ```dart
-final ndk = Ndk.defaultConfig();
+import 'package:dostr_bip340/dostr_bip340.dart';
+import 'package:dostr_core/dostr_core.dart';
+import 'package:purplestore/purplestore.dart';
+import 'package:sembast/sembast_io.dart';
+
+final relayManager = RelayManager(
+  nostrTransportFactory: webSocketTransportFactory(),
+);
 final db = await databaseFactoryIo.openDatabase("/database.db");
 
-final purpleStore = PurpleStore(ndk: ndk, db: db);
+final purpleStore = PurpleStore(
+  relayReqs: RelayReqs(
+    relayManager: relayManager,
+    eventVerifier: Bip340EventVerifier(),
+  ),
+  relayPublishes: RelayPublishes(relayManager: relayManager),
+  signer: Bip340Signer(privateKey),
+  relays: {RelayUrl.parse("wss://relay.example.com")},
+  db: db,
+);
 ```
+
+Keep one `RelayManager` for the whole app. `signer` takes any `NostrSigner`, a NIP-46 bunker or a NIP-07 extension included. A `PurpleStore` works for one account: create another one, with its own database, when the user switches accounts.
 
 ## Usage
 

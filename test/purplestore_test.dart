@@ -1,8 +1,8 @@
 import 'package:dostr_bip340/dostr_bip340.dart';
 import 'package:dostr_core/dostr_core.dart';
+import 'package:dostr_event_store/dostr_event_store.dart';
 import 'package:dostr_mock_relay/dostr_mock_relay.dart';
 import 'package:purplestore/purplestore.dart';
-import 'package:sembast/sembast_memory.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -16,15 +16,19 @@ void main() {
     signer = Bip340Signer(Bip340.generateKeyPair().privateKey);
   });
 
-  /// A device of the user, with its own local database
-  Future<PurpleStore> openStore({Set<RelayUrl>? relays}) async {
+  /// A device of the user, with its own local events
+  Future<PurpleStore> openStore({
+    Set<RelayUrl>? relays,
+    NostrSigner? account,
+    EventStore? events,
+  }) async {
     final relayManager = RelayManager(
       nostrTransportFactory: webSocketTransportFactory(),
     );
-    final db = await newDatabaseFactoryMemory().openDatabase('test.db');
+    final eventStore = events ?? MemoryEventStore();
     addTearDown(() async {
       await relayManager.dispose();
-      await db.close();
+      await eventStore.close();
     });
     return PurpleStore(
       relayReqs: RelayReqs(
@@ -32,9 +36,9 @@ void main() {
         eventVerifier: Bip340EventVerifier(),
       ),
       relayPublishes: RelayPublishes(relayManager: relayManager),
-      signer: signer,
+      signer: account ?? signer,
       relays: relays ?? {relay.url},
-      db: db,
+      eventStore: eventStore,
     );
   }
 
@@ -274,4 +278,167 @@ void main() {
       'apple': {'color': 'red'},
     });
   });
+
+  /// The event of a public document, as the account wrote it at [createdAt]
+  Future<Nip01Event> documentEvent(
+    String path,
+    String content, {
+    required int createdAt,
+    NostrSigner? author,
+  }) {
+    author ??= signer;
+    return author.sign(
+      Nip01Event(
+        pubkey: author.publicKey,
+        kind: PurpleStore.documentKind,
+        tags: [
+          ['d', path],
+          ['collection', path.split('/').first],
+        ],
+        content: content,
+        createdAt: createdAt,
+      ),
+    );
+  }
+
+  test('the last of the writes of one second wins', () async {
+    final store = await openStore();
+    final doc = store.collection('fruits').doc('apple');
+    for (var i = 0; i < 10; i++) {
+      await doc.set({'number': i}, private: false);
+    }
+    expect((await doc.get()).data(), {'number': 9});
+    await waitFor(() => relay.received('EVENT').length == 10);
+    await waitFor(() => relay.events.single.content == '{"number":9}');
+  });
+
+  test(
+    'an older version from a relay does not replace the local one',
+    () async {
+      relay.publish(
+        await documentEvent('fruits/apple', '{"color":"old"}', createdAt: 1000),
+      );
+      final events = MemoryEventStore();
+      await events.add(
+        await documentEvent('fruits/apple', '{"color":"new"}', createdAt: 2000),
+      );
+      final collection = (await openStore(events: events)).collection('fruits');
+
+      final snapshots = <DocumentSnapshot>[];
+      final listener = collection
+          .doc('apple')
+          .onSnapshot()
+          .listen(snapshots.add);
+      await waitFor(() => snapshots.length == 2);
+      expect(snapshots.last.data(), {'color': 'new'});
+      expect(dataById(await collection.get()), {
+        'apple': {'color': 'new'},
+      });
+      await listener.cancel();
+    },
+  );
+
+  test('a collection gives the newer version a relay just sent', () async {
+    final events = MemoryEventStore();
+    await events.add(
+      await documentEvent('fruits/apple', '{"color":"old"}', createdAt: 1000),
+    );
+    relay.publish(
+      await documentEvent('fruits/apple', '{"color":"new"}', createdAt: 2000),
+    );
+
+    final store = await openStore(events: events);
+    expect(dataById(await store.collection('fruits').get()), {
+      'apple': {'color': 'new'},
+    });
+  });
+
+  test('a document ignores the versions of other authors', () async {
+    relay.publish(
+      await documentEvent(
+        'fruits/apple',
+        '{"color":"blue"}',
+        createdAt: 1000,
+        author: Bip340Signer(Bip340.generateKeyPair().privateKey),
+      ),
+    );
+
+    final store = await openStore();
+    final doc = store.collection('fruits').doc('apple');
+    expect((await doc.get()).exists, isFalse);
+  });
+
+  test(
+    'a deleted document stays deleted when a relay sends it again',
+    () async {
+      final store = await openStore();
+      final collection = store.collection('fruits');
+      await collection.doc('apple').set({'color': 'red'});
+      await waitFor(() => relay.events.isNotEmpty);
+      final published = relay.events.single;
+      await collection.doc('apple').delete();
+
+      final other = MockRelay();
+      await other.start(events: [published]);
+      addTearDown(() => other.stop());
+      final later = await openStore(
+        relays: {other.url},
+        events: store.eventStore,
+      );
+      expect((await later.collection('fruits').get()).isEmpty, isTrue);
+      expect(
+        (await later.collection('fruits').doc('apple').get()).exists,
+        isFalse,
+      );
+    },
+  );
+
+  test('two accounts can share an event store', () async {
+    final events = MemoryEventStore();
+    final mine = await openStore(events: events);
+    final other = await openStore(
+      events: events,
+      account: Bip340Signer(Bip340.generateKeyPair().privateKey),
+    );
+    await mine.collection('fruits').doc('apple').set({'color': 'red'});
+    await other.collection('fruits').doc('apple').set({'color': 'green'});
+
+    expect(dataById(await mine.collection('fruits').get()), {
+      'apple': {'color': 'red'},
+    });
+    expect(dataById(await other.collection('fruits').get()), {
+      'apple': {'color': 'green'},
+    });
+  });
+
+  test('asks the signer to decrypt each version once', () async {
+    final counting = _CountingSigner(Bip340.generateKeyPair().privateKey);
+    final store = await openStore(account: counting);
+    final collection = store.collection('fruits');
+    await collection.doc('apple').set({'color': 'red'});
+    await collection.doc('banana').set({'color': 'yellow'});
+    for (var i = 0; i < 3; i++) {
+      expect((await collection.get()).size, 2);
+    }
+
+    expect(counting.decryptions, 2);
+  });
+}
+
+class _CountingSigner extends Bip340Signer {
+  var decryptions = 0;
+
+  _CountingSigner(super.privateKey);
+
+  @override
+  Future<String> decryptNip44({
+    required String ciphertext,
+    required String senderPubkey,
+  }) {
+    decryptions++;
+    return super.decryptNip44(
+      ciphertext: ciphertext,
+      senderPubkey: senderPubkey,
+    );
+  }
 }

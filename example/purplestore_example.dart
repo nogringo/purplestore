@@ -1,10 +1,7 @@
-import 'dart:io';
-
 import 'package:dostr_bip340/dostr_bip340.dart';
 import 'package:dostr_core/dostr_core.dart';
-import 'package:path/path.dart';
+import 'package:dostr_event_store/dostr_event_store.dart';
 import 'package:purplestore/purplestore.dart';
-import 'package:sembast/sembast_io.dart';
 
 void main() async {
   final relayManager = RelayManager(
@@ -13,9 +10,7 @@ void main() async {
 
   final keyPair = Bip340.generateKeyPair();
 
-  final dir = await Directory.systemTemp.createTemp("purplestore_example");
-  final dbPath = join(dir.path, 'my_database.db');
-  final db = await databaseFactoryIo.openDatabase(dbPath);
+  final eventStore = MemoryEventStore();
 
   final purpleStore = PurpleStore(
     relayReqs: RelayReqs(
@@ -25,7 +20,7 @@ void main() async {
     relayPublishes: RelayPublishes(relayManager: relayManager),
     signer: Bip340Signer(keyPair.privateKey),
     relays: {RelayUrl.parse("ws://localhost:7777")},
-    db: db,
+    eventStore: eventStore,
   );
 
   final collectionRef = purpleStore.collection("words");
@@ -57,7 +52,7 @@ void main() async {
 
   // Clean up resources properly
   await subscription.cancel();
-  await db.close();
+  await eventStore.close();
   await relayManager.dispose();
 
   print('Example completed and all resources cleaned up');

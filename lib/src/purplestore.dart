@@ -1,5 +1,5 @@
 import 'package:dostr_core/dostr_core.dart';
-import 'package:sembast/sembast.dart';
+import 'package:dostr_event_store/dostr_event_store.dart';
 import 'collection.dart';
 
 class PurpleStore {
@@ -10,20 +10,26 @@ class PurpleStore {
 
   /// Signs, encrypts and decrypts the documents, and authenticates to the
   /// relays that ask for it (NIP-42)
+  ///
+  /// Keeps what it decrypts in memory, unless it was given as a
+  /// [CachedNostrSigner], which has its own cache
   final NostrSigner signer;
 
   /// The relays the documents are read from and published to
   final Set<RelayUrl> relays;
 
-  final Database db;
+  /// Keeps the events of the documents on the device, encrypted when private
+  final EventStore eventStore;
 
   PurpleStore({
     required this.relayReqs,
     required this.relayPublishes,
-    required this.signer,
+    required NostrSigner signer,
     required this.relays,
-    required this.db,
-  });
+    required this.eventStore,
+  }) : signer = signer is CachedNostrSigner
+           ? signer
+           : CachedNostrSigner(signer, cache: MemoryDecryptionCache());
 
   /// Returns a reference to a collection
   CollectionReference collection(String path) {

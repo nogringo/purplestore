@@ -235,6 +235,51 @@ void main() {
     expect(snapshot.data(), {'color': 'red'});
   });
 
+  test('a collection listener starts with the local documents', () async {
+    relay.answerRequests = false;
+    final collection = (await openStore()).collection('fruits');
+    await collection.doc('apple').set({'color': 'red'});
+
+    final snapshot = await collection.onSnapshot().first.timeout(
+      const Duration(seconds: 2),
+    );
+    expect(dataById(snapshot), {
+      'apple': {'color': 'red'},
+    });
+  });
+
+  test('a collection listener then gives what the relays have', () async {
+    final events = MemoryEventStore();
+    final phone = (await openStore()).collection('fruits');
+    await phone.doc('apple').set({'color': 'red'});
+    await waitFor(() => relay.received('EVENT').length == 1);
+    await (await openStore(events: events)).collection('fruits').get();
+    await phone.doc('apple').delete();
+    await phone.doc('banana').set({'color': 'yellow'});
+    await waitFor(() => relay.received('EVENT').length == 3);
+
+    final snapshots = <QuerySnapshot>[];
+    final listener = (await openStore(
+      events: events,
+    )).collection('fruits').onSnapshot().listen(snapshots.add);
+    await waitFor(
+      () => snapshots.lastOrNull?.docs.map((doc) => doc.id).join() == 'banana',
+    );
+    expect(dataById(snapshots.first), {
+      'apple': {'color': 'red'},
+    });
+    await listener.cancel();
+  });
+
+  test('a collection listener does not start empty', () async {
+    final phone = (await openStore()).collection('fruits');
+    await phone.doc('apple').set({'color': 'red'});
+    await waitFor(() => relay.events.isNotEmpty);
+
+    final laptop = (await openStore()).collection('fruits');
+    expect((await laptop.onSnapshot().first).size, 1);
+  });
+
   test('delete requests the deletion of the event', () async {
     final store = await openStore();
     final doc = store.collection('fruits').doc('apple');

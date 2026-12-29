@@ -10,6 +10,7 @@
 - Fix the collection queries, which most relays refused because they filtered on the `collection` tag
 - `set` and `delete` wait for the signature, and throw when the signer refuses
 - A collection listener no longer queries the relays again for each event
+- A collection listener starts with the local documents, without waiting for the relays
 - Fix an older version from a relay replacing a newer local one
 - Fix `CollectionReference.get` giving the local version of a document when a relay just sent a newer one
 - Fix the relays keeping the first of two writes made in the same second

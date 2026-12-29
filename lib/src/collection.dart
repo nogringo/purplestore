@@ -98,13 +98,14 @@ class CollectionReference {
     );
   }
 
-  /// Listen to real-time updates for this collection
+  /// Listen to real-time updates for this collection, from the local documents
+  /// if there are some
   Stream<QuerySnapshot> onSnapshot() {
     final controller = StreamController<QuerySnapshot>.broadcast();
 
-    // Get initial data
-    get().then((snapshot) {
-      controller.add(snapshot);
+    // Get initial data, without waiting for the relays if some is stored
+    _getLocal().then((local) async {
+      controller.add(local.isNotEmpty ? local : await get());
     });
 
     // Subscribe to Nostr events for this collection

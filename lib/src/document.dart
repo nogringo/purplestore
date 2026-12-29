@@ -26,11 +26,7 @@ class DocumentReference {
       ),
     );
 
-    // Before the local store, which nothing sends to the relays
-    await collection.store.publish(event);
-
-    // Store the event locally
-    await collection.store.eventStore.add(event);
+    await collection.store.write(event);
   }
 
   /// Updates fields in a document (merge)
@@ -81,8 +77,7 @@ class DocumentReference {
       ),
     );
 
-    await store.publish(deletion);
-    await store.eventStore.add(deletion);
+    await store.write(deletion);
   }
 
   /// Gets a document snapshot, from the local store if no relay is reachable
@@ -118,8 +113,8 @@ class DocumentReference {
     final controller = StreamController<DocumentSnapshot>.broadcast();
 
     // Get initial data, without waiting for the relays if it is stored
-    collection
-        .localDocument(id)
+    final stored = collection.localDocument(id);
+    stored
         .then((local) async {
           controller.add(local ?? await get());
         })
@@ -128,9 +123,11 @@ class DocumentReference {
     // Subscribe to Nostr events for this specific document
     final events = collection.store.subscribe(_filters);
 
-    // one at a time, so that the last snapshot is the newest one
+    // one at a time, after the stored version, so that the last snapshot is
+    // the newest one
     final subscription = events
         .asyncMap((event) async {
+          await stored.then((_) {}, onError: (_) {});
           await collection.save(event);
           controller.add(await _getLocal());
         })

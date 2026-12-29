@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:dostr_core/dostr_core.dart';
 import 'package:dostr_event_store/dostr_event_store.dart';
 import 'package:dostr_publish_queue/dostr_publish_queue.dart';
+import 'package:meta/meta.dart';
 import 'collection.dart';
 
 class PurpleStore {
@@ -26,6 +29,10 @@ class PurpleStore {
 
   /// Keeps the events of the documents on the device, encrypted when private
   final EventStore eventStore;
+
+  /// The events this device wrote, for its listeners
+  @internal
+  final StreamController<Nip01Event> written = StreamController.broadcast();
 
   PurpleStore({
     required this.relayReqs,

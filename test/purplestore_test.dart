@@ -302,6 +302,12 @@ void main() {
     expect((await laptop.onSnapshot().first).size, 1);
   });
 
+  String? colorIn(Object snapshot) => switch (snapshot) {
+    QuerySnapshot(:final docs) => docs.firstOrNull?.get('color'),
+    DocumentSnapshot() => snapshot.get('color'),
+    _ => null,
+  };
+
   final listeners = <String, Stream<Object> Function(CollectionReference)>{
     'collection': (fruits) => fruits.onSnapshot(),
     'document': (fruits) => fruits.doc('apple').onSnapshot(),
@@ -354,6 +360,89 @@ void main() {
       answer.complete();
       // an uncaught error would fail the test
       await Future.delayed(const Duration(milliseconds: 200));
+    });
+
+    test('a $name listener shows local changes when offline', () async {
+      final fruits = (await openStore()).collection('fruits');
+      await fruits.doc('apple').set({'color': 'red'});
+      final colors = <String?>[];
+      final listener = listen(
+        fruits,
+      ).listen((snapshot) => colors.add(colorIn(snapshot)));
+      await waitFor(() => colors.isNotEmpty);
+
+      await relay.stop();
+      await fruits.doc('apple').set({'color': 'green'});
+      await waitFor(() => colors.last == 'green');
+      await listener.cancel();
+    });
+
+    test('a $name listener shows local changes without relays', () async {
+      final fruits = (await openStore(relays: {})).collection('fruits');
+      final colors = <String?>[];
+      final listener = listen(
+        fruits,
+      ).listen((snapshot) => colors.add(colorIn(snapshot)));
+      await waitFor(() => colors.isNotEmpty);
+
+      await fruits.doc('apple').set({'color': 'red'});
+      await waitFor(() => colors.length == 2);
+      await fruits.doc('apple').delete();
+      await waitFor(() => colors.length == 3);
+      expect(colors, [null, 'red', null]);
+      await listener.cancel();
+    });
+
+    test('a $name listener shows a local change once', () async {
+      final store = await openStore();
+      final fruits = store.collection('fruits');
+      final colors = <String?>[];
+      final listener = listen(
+        fruits,
+      ).listen((snapshot) => colors.add(colorIn(snapshot)));
+      await waitFor(() => colors.isNotEmpty);
+
+      await fruits.doc('apple').set({'color': 'red'});
+      await allSent(store);
+      // the time for the relay to send it back
+      await Future.delayed(const Duration(milliseconds: 200));
+      expect(colors, [null, 'red']);
+      await listener.cancel();
+    });
+
+    test('a $name listener ends with the newest version', () async {
+      final key = Bip340.generateKeyPair().privateKey;
+      final events = MemoryEventStore();
+      final before = await openStore(
+        account: Bip340Signer(key),
+        events: events,
+        relays: {},
+      );
+      await before.collection('fruits').doc('apple').set({'color': 'red'});
+
+      final answer = Completer<void>();
+      var asked = 0;
+      final slowAtFirst = _HookedSigner(
+        key,
+        () async => asked++ == 0 ? await answer.future : null,
+      );
+      final fruits = (await openStore(
+        account: slowAtFirst,
+        events: events,
+        relays: {},
+      )).collection('fruits');
+      final colors = <String?>[];
+      final listener = listen(
+        fruits,
+      ).listen((snapshot) => colors.add(colorIn(snapshot)));
+      await waitFor(() => asked == 1);
+
+      await fruits.doc('apple').set({'color': 'green'});
+      await Future.delayed(const Duration(milliseconds: 100));
+      answer.complete();
+      await waitFor(() => colors.contains('red') && colors.contains('green'));
+      expect(colors, ['red', 'green']);
+      await listener.cancel();
     });
   }
 

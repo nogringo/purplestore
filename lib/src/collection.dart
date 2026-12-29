@@ -104,7 +104,8 @@ class CollectionReference {
     final controller = StreamController<QuerySnapshot>.broadcast();
 
     // Get initial data, without waiting for the relays if some is stored
-    _getLocal()
+    final stored = _getLocal();
+    stored
         .then((local) async {
           controller.add(local.isNotEmpty ? local : await get());
         })
@@ -115,9 +116,11 @@ class CollectionReference {
         .subscribe([documentsFilter(), deletionsFilter()])
         .where(contains);
 
-    // one at a time, so that the last snapshot is the newest one
+    // one at a time, after the stored documents, so that the last snapshot is
+    // the newest one
     final subscription = events
         .asyncMap((event) async {
+          await stored.then((_) {}, onError: (_) {});
           await save(event);
           controller.add(await _getLocal());
         })

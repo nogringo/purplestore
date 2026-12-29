@@ -11,6 +11,7 @@
 - `set` and `delete` wait for the signature, and throw when the signer refuses
 - A collection listener no longer queries the relays again for each event
 - A collection listener starts with the local documents, without waiting for the relays
+- Fix the listeners not showing what the device itself wrote or deleted until a relay sent it back, so never while offline
 - Fix the errors of a listener, such as a decryption the user refused, which were uncaught instead of reaching its `onError`
 - Fix the writes and the deletions no relay received, which were never sent again: the `PublishQueue` of [dostr_publish_queue](https://pub.dev/packages/dostr_publish_queue) sends them until the relays have them, after a restart too if its store is kept
 - Fix an older version from a relay replacing a newer local one

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dostr_bip340/dostr_bip340.dart';
 import 'package:dostr_core/dostr_core.dart';
 import 'package:dostr_event_store/dostr_event_store.dart';
@@ -279,6 +281,61 @@ void main() {
     final laptop = (await openStore()).collection('fruits');
     expect((await laptop.onSnapshot().first).size, 1);
   });
+
+  final listeners = <String, Stream<Object> Function(CollectionReference)>{
+    'collection': (fruits) => fruits.onSnapshot(),
+    'document': (fruits) => fruits.doc('apple').onSnapshot(),
+  };
+  for (final MapEntry(key: name, value: listen) in listeners.entries) {
+    test('a $name listener receives its errors, then goes on', () async {
+      final key = Bip340.generateKeyPair().privateKey;
+      final phone = (await openStore(
+        account: Bip340Signer(key),
+      )).collection('fruits').doc('apple');
+      await phone.set({'color': 'red'});
+      await waitFor(() => relay.events.isNotEmpty);
+
+      final refusing = _HookedSigner(key, () async => throw _Refused());
+      final laptop = await openStore(account: refusing);
+      final snapshots = <Object>[];
+      final errors = <Object>[];
+      final listener = listen(
+        laptop.collection('fruits'),
+      ).listen(snapshots.add, onError: errors.add);
+      // one of the initial read, one of the event
+      await waitFor(() => errors.length == 2);
+      expect(errors, everyElement(isA<_Refused>()));
+      expect(snapshots, isEmpty);
+
+      refusing.beforeDecrypt = () async {};
+      await phone.set({'color': 'green'});
+      await waitFor(() => snapshots.isNotEmpty);
+      await listener.cancel();
+    });
+
+    test('a cancelled $name listener reports nothing', () async {
+      final key = Bip340.generateKeyPair().privateKey;
+      final phone = await openStore(account: Bip340Signer(key));
+      await phone.collection('fruits').doc('apple').set({'color': 'red'});
+      await waitFor(() => relay.events.isNotEmpty);
+
+      final asked = Completer<void>();
+      final answer = Completer<void>();
+      final slow = _HookedSigner(key, () {
+        if (!asked.isCompleted) asked.complete();
+        return answer.future;
+      });
+      final laptop = await openStore(account: slow);
+      final listener = listen(laptop.collection('fruits')).listen((_) {});
+      await asked.future;
+
+      await listener.cancel();
+      await laptop.eventStore.close();
+      answer.complete();
+      // an uncaught error would fail the test
+      await Future.delayed(const Duration(milliseconds: 200));
+    });
+  }
 
   test('delete requests the deletion of the event', () async {
     final store = await openStore();
@@ -637,7 +694,11 @@ void main() {
   });
 
   test('asks the signer to decrypt each version once', () async {
-    final counting = _CountingSigner(Bip340.generateKeyPair().privateKey);
+    var decryptions = 0;
+    final counting = _HookedSigner(
+      Bip340.generateKeyPair().privateKey,
+      () async => decryptions++,
+    );
     final store = await openStore(account: counting);
     final collection = store.collection('fruits');
     await collection.doc('apple').set({'color': 'red'});
@@ -646,24 +707,26 @@ void main() {
       expect((await collection.get()).size, 2);
     }
 
-    expect(counting.decryptions, 2);
+    expect(decryptions, 2);
   });
 }
 
-class _CountingSigner extends Bip340Signer {
-  var decryptions = 0;
+class _HookedSigner extends Bip340Signer {
+  Future<void> Function() beforeDecrypt;
 
-  _CountingSigner(super.privateKey);
+  _HookedSigner(super.privateKey, this.beforeDecrypt);
 
   @override
   Future<String> decryptNip44({
     required String ciphertext,
     required String senderPubkey,
-  }) {
-    decryptions++;
+  }) async {
+    await beforeDecrypt();
     return super.decryptNip44(
       ciphertext: ciphertext,
       senderPubkey: senderPubkey,
     );
   }
 }
+
+class _Refused implements Exception {}

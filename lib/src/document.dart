@@ -118,9 +118,12 @@ class DocumentReference {
     final controller = StreamController<DocumentSnapshot>.broadcast();
 
     // Get initial data, without waiting for the relays if it is stored
-    collection.localDocument(id).then((local) async {
-      controller.add(local ?? await get());
-    });
+    collection
+        .localDocument(id)
+        .then((local) async {
+          controller.add(local ?? await get());
+        })
+        .catchError(controller.addError);
 
     // Subscribe to Nostr events for this specific document
     final events = collection.store.subscribe(_filters);
@@ -131,7 +134,7 @@ class DocumentReference {
           await collection.save(event);
           controller.add(await _getLocal());
         })
-        .listen(null);
+        .listen(null, onError: controller.addError);
 
     // Clean up on cancel
     controller.onCancel = subscription.cancel;

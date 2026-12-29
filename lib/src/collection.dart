@@ -104,9 +104,11 @@ class CollectionReference {
     final controller = StreamController<QuerySnapshot>.broadcast();
 
     // Get initial data, without waiting for the relays if some is stored
-    _getLocal().then((local) async {
-      controller.add(local.isNotEmpty ? local : await get());
-    });
+    _getLocal()
+        .then((local) async {
+          controller.add(local.isNotEmpty ? local : await get());
+        })
+        .catchError(controller.addError);
 
     // Subscribe to Nostr events for this collection
     final events = store
@@ -119,7 +121,7 @@ class CollectionReference {
           await save(event);
           controller.add(await _getLocal());
         })
-        .listen(null);
+        .listen(null, onError: controller.addError);
 
     // Clean up on cancel
     controller.onCancel = subscription.cancel;

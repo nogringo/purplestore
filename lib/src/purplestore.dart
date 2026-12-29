@@ -1,15 +1,21 @@
 import 'package:dostr_core/dostr_core.dart';
 import 'package:dostr_event_store/dostr_event_store.dart';
+import 'package:dostr_publish_queue/dostr_publish_queue.dart';
 import 'collection.dart';
 
 class PurpleStore {
   static const int documentKind = 33102;
 
   final RelayReqs relayReqs;
-  final RelayPublishes relayPublishes;
+
+  /// Sends the documents and the deletions, again until the relays have them
+  ///
+  /// The app starts and disposes it. Its `authPolicyOf` authenticates to the
+  /// relays that ask for it before they accept an event (NIP-42)
+  final PublishQueue publishQueue;
 
   /// Signs, encrypts and decrypts the documents, and authenticates to the
-  /// relays that ask for it (NIP-42)
+  /// relays that ask for it before they answer a query (NIP-42)
   ///
   /// Keeps what it decrypts in memory, unless it was given as a
   /// [CachedNostrSigner], which has its own cache
@@ -23,7 +29,7 @@ class PurpleStore {
 
   PurpleStore({
     required this.relayReqs,
-    required this.relayPublishes,
+    required this.publishQueue,
     required NostrSigner signer,
     required this.relays,
     required this.eventStore,

@@ -1,6 +1,6 @@
 ## 2.0.0
 
-- **Breaking**: replace `ndk` with [Dostr](https://github.com/nogringo/dostr). `PurpleStore` takes `relayReqs`, `relayPublishes`, `signer` and `relays` instead of `ndk`
+- **Breaking**: replace `ndk` with [Dostr](https://github.com/nogringo/dostr). `PurpleStore` takes `relayReqs`, `publishQueue`, `signer` and `relays` instead of `ndk`
 - **Breaking**: replace `sembast` with the `EventStore` of [dostr_event_store](https://pub.dev/packages/dostr_event_store). `PurpleStore` takes `eventStore` instead of `db`, and does not read the databases of the previous versions
 - **Breaking**: private documents are stored encrypted, so a query on their content goes through the snapshots
 - **Breaking**: remove `CollectionReference.storeEventLocal`
@@ -12,6 +12,7 @@
 - A collection listener no longer queries the relays again for each event
 - A collection listener starts with the local documents, without waiting for the relays
 - Fix the errors of a listener, such as a decryption the user refused, which were uncaught instead of reaching its `onError`
+- Fix the writes and the deletions no relay received, which were never sent again: the `PublishQueue` of [dostr_publish_queue](https://pub.dev/packages/dostr_publish_queue) sends them until the relays have them, after a restart too if its store is kept
 - Fix an older version from a relay replacing a newer local one
 - Fix `CollectionReference.get` giving the local version of a document when a relay just sent a newer one
 - Fix the relays keeping the first of two writes made in the same second

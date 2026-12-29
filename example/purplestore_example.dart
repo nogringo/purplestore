@@ -1,6 +1,7 @@
 import 'package:dostr_bip340/dostr_bip340.dart';
 import 'package:dostr_core/dostr_core.dart';
 import 'package:dostr_event_store/dostr_event_store.dart';
+import 'package:dostr_publish_queue/dostr_publish_queue.dart';
 import 'package:purplestore/purplestore.dart';
 
 void main() async {
@@ -8,7 +9,13 @@ void main() async {
     nostrTransportFactory: webSocketTransportFactory(),
   );
 
-  final keyPair = Bip340.generateKeyPair();
+  final signer = Bip340Signer(Bip340.generateKeyPair().privateKey);
+
+  final publishQueue = PublishQueue.withDostr(
+    relayManager,
+    store: MemoryPublishQueueStore(),
+    authPolicyOf: (event, account) => AuthPolicy.allow(signer),
+  )..start();
 
   final eventStore = MemoryEventStore();
 
@@ -17,8 +24,8 @@ void main() async {
       relayManager: relayManager,
       eventVerifier: Bip340EventVerifier(),
     ),
-    relayPublishes: RelayPublishes(relayManager: relayManager),
-    signer: Bip340Signer(keyPair.privateKey),
+    publishQueue: publishQueue,
+    signer: signer,
     relays: {RelayUrl.parse("ws://localhost:7777")},
     eventStore: eventStore,
   );
@@ -52,6 +59,7 @@ void main() async {
 
   // Clean up resources properly
   await subscription.cancel();
+  await publishQueue.dispose();
   await eventStore.close();
   await relayManager.dispose();
 

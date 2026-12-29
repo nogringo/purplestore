@@ -26,8 +26,8 @@ class DocumentReference {
       ),
     );
 
-    // Broadcast to Nostr network
-    collection.store.publish(event);
+    // Before the local store, which nothing sends to the relays
+    await collection.store.publish(event);
 
     // Store the event locally
     await collection.store.eventStore.add(event);
@@ -81,7 +81,7 @@ class DocumentReference {
       ),
     );
 
-    store.publish(deletion);
+    await store.publish(deletion);
     await store.eventStore.add(deletion);
   }
 

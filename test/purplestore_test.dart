@@ -4,6 +4,7 @@ import 'package:dostr_bip340/dostr_bip340.dart';
 import 'package:dostr_core/dostr_core.dart';
 import 'package:dostr_event_store/dostr_event_store.dart';
 import 'package:dostr_mock_relay/dostr_mock_relay.dart';
+import 'package:dostr_publish_queue/dostr_publish_queue.dart';
 import 'package:purplestore/purplestore.dart';
 import 'package:test/test.dart';
 
@@ -23,12 +24,24 @@ void main() {
     Set<RelayUrl>? relays,
     NostrSigner? account,
     EventStore? events,
+    PublishQueueStore? unsent,
   }) async {
     final relayManager = RelayManager(
       nostrTransportFactory: webSocketTransportFactory(),
+      reconnectGiveUpAfter: const Duration(seconds: 1),
     );
     final eventStore = events ?? MemoryEventStore();
+    final owner = account ?? signer;
+    final publishQueue = PublishQueue.withDostr(
+      relayManager,
+      store: unsent ?? MemoryPublishQueueStore(),
+      authPolicyOf: (_, _) => AuthPolicy.allow(owner),
+      publishTimeout: const Duration(seconds: 1),
+      tickInterval: const Duration(milliseconds: 100),
+      initialBackoff: const Duration(milliseconds: 100),
+    )..start();
     addTearDown(() async {
+      await publishQueue.dispose();
       await relayManager.dispose();
       await eventStore.close();
     });
@@ -37,8 +50,8 @@ void main() {
         relayManager: relayManager,
         eventVerifier: Bip340EventVerifier(),
       ),
-      relayPublishes: RelayPublishes(relayManager: relayManager),
-      signer: account ?? signer,
+      publishQueue: publishQueue,
+      signer: owner,
       relays: relays ?? {relay.url},
       eventStore: eventStore,
     );
@@ -53,6 +66,14 @@ void main() {
       await Future.delayed(const Duration(milliseconds: 10));
     }
   }
+
+  Future<void> allSent(PurpleStore store) =>
+      store.publishQueue.watchPending().firstWhere((unsent) => unsent.isEmpty);
+
+  /// Waits until an attempt to send what [store] wrote last has failed
+  Future<void> sendFailed(PurpleStore store) => store.publishQueue
+      .watchPending()
+      .firstWhere((unsent) => (unsent.lastOrNull?.attempts ?? 0) > 0);
 
   Map<String, Map<String, dynamic>?> dataById(QuerySnapshot snapshot) => {
     for (final doc in snapshot.docs) doc.id: doc.data(),
@@ -189,7 +210,6 @@ void main() {
       expect(snapshot.isEncrypted, private);
       expect(snapshot.data(), {'color': 'red', 'size': 2});
     }
-    await waitFor(() => relay.received('EVENT').length == 4);
     await waitFor(
       () => relay.events.any(
         (event) => event.content == '{"color":"red","size":2}',
@@ -452,6 +472,85 @@ void main() {
     expect((await doc.get()).data(), {'color': 'red', 'size': 2});
   });
 
+  test('an edit made offline is sent once the relay is back', () async {
+    final phone = await openStore();
+    final doc = phone.collection('fruits').doc('apple');
+    await doc.set({'color': 'red'});
+    await allSent(phone);
+
+    await relay.stop();
+    await doc.set({'color': 'green'});
+    await sendFailed(phone);
+    await relay.start();
+    await allSent(phone);
+
+    expect((await doc.get()).data(), {'color': 'green'});
+    final laptop = await openStore();
+    expect(dataById(await laptop.collection('fruits').get()), {
+      'apple': {'color': 'green'},
+    });
+  });
+
+  test('a deletion made offline is sent once the relay is back', () async {
+    final phone = await openStore();
+    final doc = phone.collection('fruits').doc('apple');
+    await doc.set({'color': 'red'});
+    await allSent(phone);
+
+    await relay.stop();
+    await doc.delete();
+    await sendFailed(phone);
+    await relay.start();
+    await allSent(phone);
+
+    final laptop = await openStore();
+    expect((await laptop.collection('fruits').get()).isEmpty, isTrue);
+  });
+
+  test('what was written offline is sent after a restart', () async {
+    final unsent = MemoryPublishQueueStore();
+    final phone = await openStore(unsent: unsent);
+    for (final id in ['apple', 'banana']) {
+      await phone.collection('fruits').doc(id).set({'name': id});
+    }
+    await allSent(phone);
+
+    await relay.stop();
+    await phone.collection('fruits').doc('apple').set({'name': 'pear'});
+    await phone.collection('fruits').doc('banana').delete();
+    await phone.publishQueue.dispose();
+    await relay.start();
+
+    await allSent(await openStore(unsent: unsent));
+    final laptop = await openStore();
+    expect(dataById(await laptop.collection('fruits').get()), {
+      'apple': {'name': 'pear'},
+    });
+  });
+
+  test('queues the events under the account that wrote them', () async {
+    final store = await openStore();
+    final doc = store.collection('fruits').doc('apple');
+    await doc.set({'color': 'red'});
+    await doc.delete();
+
+    final queued = await store.publishQueue.listAll();
+    expect(queued.map((record) => record.event.kind), [
+      PurpleStore.documentKind,
+      5,
+    ]);
+    expect(queued.map((record) => record.account).toSet(), {signer.publicKey});
+  });
+
+  test('works without relays', () async {
+    final store = await openStore(relays: {});
+    final doc = store.collection('fruits').doc('apple');
+    await doc.set({'color': 'red'});
+    expect((await doc.get()).data(), {'color': 'red'});
+    await doc.delete();
+    expect((await doc.get()).exists, isFalse);
+  });
+
   /// The event of a public document, as the account wrote it at [createdAt]
   Future<Nip01Event> documentEvent(
     String path,
@@ -481,8 +580,7 @@ void main() {
       await doc.set({'number': i}, private: false);
     }
     expect((await doc.get()).data(), {'number': 9});
-    await waitFor(() => relay.received('EVENT').length == 10);
-    await waitFor(() => relay.events.single.content == '{"number":9}');
+    await waitFor(() => relay.events.singleOrNull?.content == '{"number":9}');
   });
 
   test(
@@ -639,9 +737,7 @@ void main() {
     }
     await doc.set({'color': 'red'}, private: false);
     expect((await doc.get()).exists, isTrue);
-    await waitFor(
-      () => relay.events.any((event) => event.kind == PurpleStore.documentKind),
-    );
+    await allSent(phone);
 
     expect(dataById(await laptop.collection('fruits').get()), {
       'apple': {'color': 'red'},

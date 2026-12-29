@@ -1,4 +1,5 @@
 import 'package:dostr_core/dostr_core.dart';
+import 'package:dostr_url_set/dostr_url_set.dart';
 import 'purplestore.dart';
 
 extension RelayAccess on PurpleStore {
@@ -11,12 +12,13 @@ extension RelayAccess on PurpleStore {
   Stream<Nip01Event> subscribe(List<Filter> filters) =>
       _events(filters, closeOnEose: false);
 
-  /// Sends a signed event to the relays, without waiting for their answers
-  void publish(Nip01Event event) {
-    relayPublishes.publish(
+  /// Queues a signed event for the relays, without waiting for their answers
+  Future<void> publish(Nip01Event event) async {
+    if (relays.isEmpty) return;
+    await publishQueue.publish(
       event,
-      relays: relays,
-      auth: AuthPolicy.allow(signer),
+      relaySet: UrlSet.explicit([...relays]),
+      account: signer.publicKey,
     );
   }
 

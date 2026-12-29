@@ -5,41 +5,64 @@ A decentralized database that stores and syncs data on the Nostr protocol with r
 PurpleStore talks to relays with [Dostr](https://github.com/nogringo/dostr).
 
 ```bash
-dart pub add purplestore dostr_core dostr_bip340 dostr_event_store
-flutter pub add purplestore dostr_core dostr_bip340 dostr_event_store
+dart pub add purplestore dostr_core dostr_bip340 dostr_event_store dostr_publish_queue
+flutter pub add purplestore dostr_core dostr_bip340 dostr_event_store dostr_publish_queue
 ```
 
 ```dart
 import 'package:dostr_bip340/dostr_bip340.dart';
 import 'package:dostr_core/dostr_core.dart';
 import 'package:dostr_event_store/dostr_event_store.dart';
+import 'package:dostr_publish_queue/dostr_publish_queue.dart';
 import 'package:purplestore/purplestore.dart';
 
 final relayManager = RelayManager(
   nostrTransportFactory: webSocketTransportFactory(),
 );
 
+final signer = Bip340Signer(privateKey);
+
+final publishQueue = PublishQueue.withDostr(
+  relayManager,
+  store: MemoryPublishQueueStore(),
+  authPolicyOf: (event, account) => AuthPolicy.allow(signer),
+)..start();
+
 final purpleStore = PurpleStore(
   relayReqs: RelayReqs(
     relayManager: relayManager,
     eventVerifier: Bip340EventVerifier(),
   ),
-  relayPublishes: RelayPublishes(relayManager: relayManager),
-  signer: Bip340Signer(privateKey),
+  publishQueue: publishQueue,
+  signer: signer,
   relays: {RelayUrl.parse("wss://relay.example.com")},
   eventStore: MemoryEventStore(),
 );
 ```
 
-Keep one `RelayManager` for the whole app. `signer` takes any `NostrSigner`, a NIP-46 bunker or a NIP-07 extension included. A `PurpleStore` works for one account: create another one when the user switches accounts. They can share the same `eventStore`.
+Keep one `RelayManager` and one `PublishQueue` for the whole app. `signer` takes any `NostrSigner`, a NIP-46 bunker or a NIP-07 extension included. A `PurpleStore` works for one account: create another one when the user switches accounts. They can share the same `eventStore` and the same `publishQueue`, whose `authPolicyOf` then picks the signer of `account`.
 
 ### Local storage
 
-`eventStore` keeps the documents on the device, as the signed events, encrypted when they are private. `MemoryEventStore` forgets them on restart: they come back from the relays, except what no relay received. To keep them across restarts, pass your own [`EventStore`](https://pub.dev/packages/dostr_event_store), on the database of your choice.
+`eventStore` keeps the documents on the device, as the signed events, encrypted when they are private. `MemoryEventStore` forgets them on restart: they come back from the relays. To keep them across restarts, pass your own [`EventStore`](https://pub.dev/packages/dostr_event_store), on the database of your choice.
 
 `get` and `update` ask the relays first, and use the local version when none is reachable. To show a document or a collection without waiting for the relays, listen to it: `onSnapshot` starts with what is stored locally.
 
 What `signer` decrypts stays in memory, so each version of a document is decrypted once per run. To keep that across restarts too, which spares requests to a remote signer, pass a [`CachedNostrSigner`](https://pub.dev/packages/dostr_signer) with a persistent `DecryptionCache`.
+
+### Offline writes
+
+`publishQueue` keeps each write and each deletion until every relay accepted it or refused it for good, and sends it again when a relay was unreachable. `MemoryPublishQueueStore` forgets on restart what is still to send. To keep it, pass your own [`PublishQueueStore`](https://pub.dev/packages/dostr_publish_queue), on the database of your choice.
+
+```dart
+// What the relays do not have yet
+publishQueue.watchPending().listen((unsent) {
+  print('${unsent.length} changes to send');
+});
+
+// When the user logs out: what is still to send is lost
+await publishQueue.clearLocalAccountData(account: signer.publicKey);
+```
 
 ## Usage
 

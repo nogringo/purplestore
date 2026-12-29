@@ -46,7 +46,7 @@ Keep one `RelayManager` and one `PublishQueue` for the whole app. `signer` takes
 
 `eventStore` keeps the documents on the device, as the signed events, encrypted when they are private. `MemoryEventStore` forgets them on restart: they come back from the relays. To keep them across restarts, pass your own [`EventStore`](https://pub.dev/packages/dostr_event_store), on the database of your choice.
 
-`get` and `update` ask the relays first, and use the local version when none is reachable. For a document the device has, they wait for the relays 3 seconds at most, besides the authentication. To show a document or a collection without waiting for the relays, listen to it: `onSnapshot` starts with what is stored locally, then follows the changes, those made offline with the same `PurpleStore` included.
+`get` and `update` ask the relays first, and use the local version when none is reachable. When the device has the document, or some of the collection, they give up a relay that sent nothing after 3 seconds, besides the authentication. To show a document or a collection without waiting for the relays, listen to it: `onSnapshot` starts with what is stored locally, then follows the changes, those made offline with the same `PurpleStore` included.
 
 What `signer` decrypts stays in memory, so each version of a document is decrypted once per run. To keep that across restarts too, which spares requests to a remote signer, pass a [`CachedNostrSigner`](https://pub.dev/packages/dostr_signer) with a persistent `DecryptionCache`.
 

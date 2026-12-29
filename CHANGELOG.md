@@ -21,7 +21,7 @@
 - `delete` no longer waits for the relays, which took 10 seconds when the connection had dropped, and also deletes a document the device does not have while offline
 - A deleted document no longer comes back when a relay still sends it
 - Fix `DocumentReference.get` and `update` missing what another device changed: they ask every relay each time, and use the local version when none is reachable
-- `DocumentReference.get` and `update` wait for the relays 3 seconds at most when the device has the document, instead of 10 when the connection had dropped
+- `get` and `update` give up a relay that sent nothing after 3 seconds when the device has the document or the collection, instead of 10 when the connection had dropped
 - Fix `update` making a public document private
 - A collection gives its documents from the last written to the first
 

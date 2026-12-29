@@ -591,28 +591,70 @@ void main() {
     expect((await doc.get()).data(), {'color': 'red', 'size': 2});
   });
 
-  test('a stored document does not wait long for a silent relay', () async {
-    final fruits = (await openStore()).collection('fruits');
+  test('what is stored does not wait long for a silent relay', () async {
+    final store = await openStore();
+    final fruits = store.collection('fruits');
+    final words = store.collection('words');
+    final emptied = store.collection('emptied');
     for (final id in ['apple', 'banana', 'cherry']) {
       await fruits.doc(id).set({'name': id});
     }
     await fruits.doc('cherry').delete();
+    await words.doc('hello').set({'word': 'world'});
+    await emptied.doc('old').set({'word': 'gone'});
+    await emptied.doc('old').delete();
+    await allSent(store);
     relay.answerRequests = false;
 
-    final (apple, _, cherry) = await (
+    final (apple, _, cherry, allWords, nothing) = await (
       fruits.doc('apple').get(),
       fruits.doc('banana').update({'size': 2}),
       fruits.doc('cherry').get(),
+      words.get(),
+      emptied.get(),
     ).wait.timeout(const Duration(seconds: 5));
     expect(apple.data(), {'name': 'apple'});
     expect(cherry.exists, isFalse);
+    expect(dataById(allWords), {
+      'hello': {'word': 'world'},
+    });
+    expect(nothing.isEmpty, isTrue);
     expect((await fruits.doc('banana').get()).data(), {
       'name': 'banana',
       'size': 2,
     });
   });
 
-  test('a document the device does not have waits for a slow relay', () async {
+  test('a stored collection waits for a relay that is answering', () async {
+    final phone = (await openStore()).collection('fruits');
+    for (final id in ['apple', 'banana', 'cherry']) {
+      await phone.doc(id).set({'name': id});
+    }
+    await waitFor(() => relay.events.length == 3);
+    relay.onMessage = (client, message) {
+      if (message.first != 'REQ') return false;
+      final filter = Filter.fromJson(message[2] as Map<String, dynamic>);
+      final events = relay.matchingEvents(filter).toList();
+      void send(Iterable<Nip01Event> some) {
+        for (final event in some) {
+          client.send(['EVENT', message[1], event.toJson()]);
+        }
+      }
+
+      send(events.take(1));
+      Timer(const Duration(milliseconds: 3500), () {
+        send(events.skip(1));
+        client.send(['EOSE', message[1]]);
+      });
+      return true;
+    };
+
+    final laptop = (await openStore()).collection('fruits');
+    await laptop.doc('date').set({'name': 'date'});
+    expect((await laptop.get()).size, 4);
+  });
+
+  test('what the device does not have waits for a slow relay', () async {
     final phone = await openStore();
     await phone.collection('fruits').doc('apple').set({'color': 'red'});
     await allSent(phone);
@@ -622,8 +664,12 @@ void main() {
     await slow.start(events: stored, delayResponse: const Duration(seconds: 4));
     addTearDown(() => slow.stop());
     final laptop = await openStore(relays: {slow.url});
-    final apple = await laptop.collection('fruits').doc('apple').get();
+    final (apple, fruits) = await (
+      laptop.collection('fruits').doc('apple').get(),
+      laptop.collection('fruits').get(),
+    ).wait;
     expect(apple.data(), {'color': 'red'});
+    expect(fruits.size, 1);
   });
 
   test('an edit made offline is sent once the relay is back', () async {

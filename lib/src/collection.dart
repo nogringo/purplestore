@@ -33,10 +33,18 @@ class CollectionReference {
 
   /// Gets all documents in the collection, the last written first
   Future<QuerySnapshot> get({int? limit}) async {
+    final stored = await store.eventStore.query([
+      documentsFilter(),
+      deletionsFilter(),
+    ]);
+    final hasFallback = stored.any(contains);
+
     // apart, so that the limit does not count the deletions
-    final deletions = store.query([deletionsFilter()]).where(contains);
+    final deletions = store
+        .query([deletionsFilter()], hasFallback: hasFallback)
+        .where(contains);
     final documents = store
-        .query([documentsFilter()])
+        .query([documentsFilter()], hasFallback: hasFallback)
         .where(contains)
         .take(limit ?? 100);
     await Future.wait([_saveAll(deletions), _saveAll(documents)]);

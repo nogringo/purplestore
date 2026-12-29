@@ -73,10 +73,7 @@ class DocumentReference {
     final stored = await store.eventStore.query(_filters);
 
     // Every relay is asked, since one may have missed the deletion
-    final events = store.query(
-      _filters,
-      timeout: stored.isEmpty ? null : fallbackTimeout,
-    );
+    final events = store.query(_filters, hasFallback: stored.isNotEmpty);
     await for (final event in events) {
       await collection.save(event);
     }
